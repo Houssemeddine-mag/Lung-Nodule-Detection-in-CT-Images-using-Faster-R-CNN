@@ -1,167 +1,155 @@
 # Lung Nodule Detection in CT Images
 
-A comparative object-detection study that localizes pulmonary nodules on 2D CT slices. The project trains several detector families under one protocol — two Faster R-CNN variants, two from-scratch CNN baselines, a YOLOv8 baseline, and an RF-DETR baseline — and measures them on the same held-out test set. The strongest configuration is a cross-architecture consensus ensemble of Faster R-CNN and RF-DETR, exposed through a Streamlit demo.
+**Mini Project Report — Group 1, SDSI, DeepLearning**
+*Magra Houssem Eddine · Boulakroune Nada*
 
-> **Research prototype only.** This repository is not a medical device and must not be used for clinical diagnosis.
+> We teach a computer to spot pulmonary nodules on CT slices. It is a research prototype, not a medical device — please don't let it diagnose your uncle. 🩻
 
-## Experimental protocol
-
-- **Task:** axis-aligned bounding-box detection of nodules in individual CT images, collapsed to a single `nodule` class.
-- **Data:** 102 images for training/validation and 18 strictly held-out test images.
-- **Validation:** 5-fold stratified cross-validation on the 102-image pool; the test set is evaluated once, after configuration selection.
-- **Reproducibility:** fixed seed (`42`), fixed schedules, and detection thresholds tuned on out-of-fold predictions only.
-- **Metrics:** COCO-style `mAP50` (IoU 0.50) and `mAP` (IoU 0.50:0.95), plus precision, recall, and F1 at the chosen operating point. Some experiments also report false positives per image (`FP/img`).
-
-Notebooks:
-
-- [`lung-nodule-detection-in-ct-images.ipynb`](lung-nodule-detection-in-ct-images.ipynb) — original Faster R-CNN + YOLOv8 study.
-- [`Baseline/baseline_cnn_models 01/baseline-cnn-lung-nodule-detection-structured.ipynb`](Baseline/baseline_cnn_models%2001/baseline-cnn-lung-nodule-detection-structured.ipynb) — first plain-CNN baseline.
-- [`Baseline/baseline_cnn_models 02/baseline-cnn-lung-nodule%202.0.ipynb`](Baseline/baseline_cnn_models%2002/baseline-cnn-lung-nodule%202.0.ipynb) — refined plain-CNN baseline.
-- [`preprocessing/lungdataexploration.ipynb`](preprocessing/lungdataexploration.ipynb) — dataset exploration.
-
-The RF-DETR / Tiny-Nodule experiments are distributed as exported weights and result CSVs under `app 2/deliver_reliable/`; their training notebook is not included in this repository.
+**Deliverables:** [full PDF report](Lung_Nodule_Detection_Mini_Project_Report.pdf) · [presentation](Lung_Nodule_Detection_Presentation_v2.pptx) · two interactive Streamlit demos (instructions [below](#8-running-the-demos)).
 
 ---
 
-## Models
+## 1. Subject of the study 🎯
 
-### 1. Faster R-CNN v2 — original ResNet-50 FPN detector
+**The task:** given a 2D CT slice, draw an axis-aligned bounding box around every pulmonary nodule. Two source annotation classes are merged into one class — `nodule` — because this is a localization problem, not a subtype quiz.
 
-**Where:** `app/first/` (weights and first demo), results in `app/results/`.
+**The study:** four detector families, one protocol, one leaderboard. Two are intentionally simple CNNs trained from scratch (the "how does a convolution even work?" baselines). Two use pretrained two-stage / transformer detectors. The final deliverable fuses the best of both worlds.
 
-The first detector uses `fasterrcnn_resnet50_fpn_v2` initialized from COCO weights, a single-class box predictor, and a custom anchor grid (sizes 16–256 px, aspect ratios 0.5/1.0/2.0). Inputs are resized to 800 px; up to 50 low-threshold candidates are kept for fusion.
+**Ground rules (kept deliberately boring so the results are not):**
+- 102 images for training/validation, 18 strictly held-out test images.
+- 5-fold stratified cross-validation, fixed seed `42`, same folds for every method.
+- The test set is a one-take final exam: evaluated once, after configuration selection.
+- Thresholds tuned on out-of-fold predictions only — never on the test set.
+- Metrics: mAP50, mAP, precision, recall, F1, and false positives per image (FP/img).
 
-Training uses 25 epochs, SGD (lr `0.004`, momentum `0.9`, weight decay `1e-3`), a 2-iteration warmup followed by cosine decay, mixed precision, and EMA weights (decay `0.98`). Augmentation: horizontal/vertical flips, box-safe crop-zoom, brightness and contrast jitter. Inference combines fold predictions with Weighted Boxes Fusion (IoU `0.5`, `skip_box_thr = 0.001`) and optional horizontal-flip TTA.
+---
 
-Held-out test results ([`app/results/final_test_results.csv`](app/results/final_test_results.csv)):
+## 2. Dataset and preprocessing 🩻
 
-| Variant | mAP50 | mAP | Precision | Recall | F1 |
-|---|---:|---:|---:|---:|---:|
-| Single model (mean of 5 folds, std mAP50 0.035) | 0.577 | 0.269 | 0.682 | 0.558 | **0.610** |
-| 5-fold ensemble | **0.679** | **0.322** | **0.875** | 0.368 | 0.519 |
-| 5-fold ensemble + flip TTA | 0.609 | 0.284 | 0.800 | 0.421 | 0.552 |
+| Item | Value |
+|---|---|
+| Images | 120 CT slices (84 train, 18 validation, 18 test) |
+| Boxes | 124 total (87 train, 18 validation, 19 test) |
+| Labels | YOLO format: `class x_center y_center width height`, normalized to [0,1] |
+| Classes | `0` and `1` → single `nodule` class |
 
-The fold ensemble gives the best localization accuracy and highest precision; single-fold models reach the best F1. The decision threshold is stored in `app/first/models/ensemble_config.json` (`0.65`).
+**The preprocessing pipeline:**
 
-### 2. Faster R-CNN v2 — Tiny-Nodule specialization
+1. Inventory and pair every image with its label file — no orphan detections allowed.
+2. Audit for duplicates and inconsistent annotations; build a clean manifest.
+3. Convert normalized YOLO boxes into absolute pixel coordinates.
+4. Resize to each detector's input size: 416 px (plain CNNs), 800 px (original Faster R-CNN), 832 px / 576 px (App 2 branches).
+5. Normalize pixels (to `[-1, 1]` for the CNNs) and convert to tensors.
+6. Augment: flips, box-safe crop-zoom, brightness/contrast jitter where appropriate.
+7. Build the same five stratified folds once and reuse them everywhere — a fair fight.
 
-**Where:** `app 2/deliver_reliable/models/frcnn/` (weights), results in `models/results/`.
+Notebooks: [original FRCNN + YOLO study](lung-nodule-detection-in-ct-images.ipynb) · [baseline v1](Baseline/baseline_cnn_models%2001/baseline-cnn-lung-nodule-detection-structured.ipynb) · [baseline v2](Baseline/baseline_cnn_models%2002/baseline-cnn-lung-nodule%202.0.ipynb) · [dataset exploration](preprocessing/lungdataexploration.ipynb).
 
-A second Faster R-CNN v2 is tuned for small nodules. It runs at 832 px and replaces the default anchors with five finer scales — `(12,16,24)`, `(24,32,48)`, `(48,64,96)`, `(96,128,160)`, `(192,256,320)` — and aspect ratios `0.7/1.0/1.4`. The RPN head uses `conv_depth = 2`; the box head keeps 30 detections per image with `score_thresh = 0.01` and NMS IoU `0.45`. Five fold models are fused with WBF and four-way TTA (none, horizontal, vertical, both).
+---
 
-Out-of-fold results ([`cv_comparison_oof.csv`](app%202/deliver_reliable/models/results/cv_comparison_oof.csv)):
+## 3. Methods and tools ⚙️
 
-| Variant | OOF mAP50 | OOF mAP | Fold mAP50 mean ± std | Thr (F1) | P | R | F1 | FP/img |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Tiny-Nodule | 0.586 | 0.256 | 0.597 ± 0.115 | 0.35 | 0.698 | 0.571 | 0.628 | 0.255 |
-| Tiny-Nodule + 4-way TTA | 0.664 | 0.285 | 0.668 ± 0.127 | 0.375 | 0.825 | 0.629 | **0.714** | 0.137 |
+| Method | Approach | Main tools | Training |
+|---|---|---|---|
+| **1. Baseline CNN v1** | Plain conv grid detector from scratch, 26×26 cells | PyTorch `nn`, `torchvision.ops`, `torchmetrics`, `ensemble-boxes` | 60 epochs, batch 8, AdamW 1e-3 |
+| **2. Baseline CNN v2** | Same family, denser 52×52 grid, refined losses | Same stack + conv block without pooling | 120 epochs, batch 4, AdamW 5e-4 |
+| **3. Faster R-CNN v2** | Two-stage detector, ResNet-50 FPN, custom anchors | `torchvision.models.detection`, EMA, WBF, Streamlit | 25 epochs, SGD 0.004, AMP, EMA 0.98 |
+| **4. Tiny FRCNN + RF-DETR** | Cross-architecture consensus of two detector families | `rfdetr` (DINOv2 ViT), `transformers`, `torchvision`, WBF, Streamlit | 5 folds per branch, 4-way TTA |
 
-A separate low-false-positive operating point is available (threshold `0.9`: precision `0.825`, recall `0.495`, `0.108` FP/img; with TTA, threshold `0.65`: precision `0.900`, recall `0.514`, `0.059` FP/img).
+**Shared inference tricks:**
+- **TTA (test-time augmentation):** show the same image in several flipped orientations, then map the boxes back. Free accuracy, paid in extra compute.
+- **WBF (Weighted Boxes Fusion):** instead of throwing away overlapping boxes, cluster them and average them into one better box. Think democratic voting for boxes.
+- **5-fold ensembles:** one model per fold, fused at inference time.
 
-Held-out test results ([`final_test_results.csv`](app%202/deliver_reliable/models/results/final_test_results.csv)):
+---
 
-| Variant | mAP50 | mAP | P | R | F1 | TP / FP / FN | FP/img |
+## 4. The four models 🧠
+
+### 4.1 Baseline CNN v1 — the humble starter
+
+- Four convolution blocks (3→16→32→64→128 channels) + one extra conv + a 1×1 head → 26×26 grid (stride 16), ~0.25 M parameters.
+- Each cell predicts objectness and `(x, y, w, h)`; box scale 62.4 px, NMS at IoU 0.5, top 30 boxes.
+- Loss: weighted BCE (positive weight 20) + L1 × 5. No pretrained weights, no shortcuts.
+- **Weights:** `Baseline/baseline_cnn_models 01/models/baseline_cnn_f0..f4.pt` — 5 files, 4.99 MB total.
+- **Test:** mAP50 `0.174` · mAP `0.073` · P `0.242` · R `0.200` · F1 `0.200`. Useful as the lower bound; finds some nodules, also finds some ghosts.
+
+### 4.2 Baseline CNN v2 — same idea, better habits
+
+- Fourth conv block no longer pools → 52×52 grid (stride 8), 0.246 M parameters, output `[1, 5, 52, 52]`.
+- Fixes literally marked in the notebook with `#new update`: epochs 60→120, batch 8→4, lr 1e-3→5e-4, stride 16→8, box scale 0.15→0.10, pos_weight 20→150, box loss 5→10, NMS 0.5→0.3, weight decay 1e-3→5e-3.
+- **Weights:** `Baseline/baseline_cnn_models 02/models/baseline_cnn_f0..f4.pt` — 5 files, 4.99 MB total.
+- **Test:** mAP50 `0.357` · mAP `0.178` · P `0.330` · R `0.484` · F1 `0.386`. Roughly double v1. ⚠️ The exported detector still decodes a 26×26 grid, so the demo needs the corrected decoder to reproduce these numbers.
+
+### 4.3 App 1 — Faster R-CNN v2, the precision specialist
+
+- `fasterrcnn_resnet50_fpn_v2` with COCO-pretrained backbone and a single-class box head; input 800 px.
+- Custom anchors: sizes 16/32/64/128/256, ratios 0.5/1.0/2.0; 50 detections per image.
+- 25 epochs, SGD + momentum + weight decay, warmup → cosine, mixed precision, EMA 0.98.
+- 5 folds fused with WBF (IoU 0.5), optional horizontal-flip TTA.
+- **Weights:** `app/first/models/frcnn_f0..f4.pt` — 5 files, 867 MB total.
+- **Test:** ensemble mAP50 `0.679` · P `0.875` · R `0.368` · F1 `0.519`; single-model mean F1 `0.610`. Very precise, a little shy about recall.
+
+### 4.4 App 2 — Tiny FRCNN + RF-DETR, the dream team
+
+- Two branches: 5× Faster R-CNN Tiny (832 px, fine anchors, RPN `conv_depth=2`) + 5× RF-DETR Medium (DINOv2 ViT backbone, resolution 576).
+- Four-way TTA (none / h / v / hv) and weighted WBF: RF-DETR `1.5`, Faster R-CNN `1.0`, IoU `0.45`.
+- Config: `app 2/deliver_reliable/models/results/ensemble_config.json`.
+- **Weights:** `models/frcnn/frcnn_tiny_f0..f4.pt` (867 MB) + `models/rfdetr/rfdetr_f0..f4.pth` (669 MB) = **1.54 GB** across ten files.
+- **Test:** consensus + TTA mAP50 `0.726` · mAP `0.366` · P `0.750` · R `0.789` · F1 `0.769` at threshold 0.15; RF-DETR alone reaches mAP50 `0.719` with TTA.
+
+---
+
+## 5. Effect of the confidence threshold 🎚️
+
+A detector outputs many scored boxes; the threshold decides which ones get a seat in the final answer. Same weights, different mood:
+
+- **Lower threshold** → more nodules found (recall ↑), more false alarms (precision ↓).
+- **Higher threshold** → fewer alarms (precision ↑), more misses (recall ↓).
+- **mAP50 / mAP are threshold-free** — they judge the whole ranked list. Precision, recall, F1 and FP/img describe one chosen operating point.
+
+| Method | Threshold(s) | Note |
+|---|---|---|
+| Baseline CNN v1 | 0.30 (app default) | tuned value was not recorded |
+| Baseline CNN v2 | 0.92 tuned / 0.30 app | demo default differs from tuned |
+| App 1 | 0.65 tuned / 0.15 app | 0.65 from out-of-fold tuning |
+| App 2 consensus | 0.15 F1-opt / 0.25 low-FP | both stored in the config |
+
+The same App 2 weights give two legitimate answers: at **0.15** → P 0.750, R 0.789, F1 0.769, 0.278 FP/img; at **0.25** → P 0.812, R 0.684, F1 0.743, 0.167 FP/img. Neither is "the best" in isolation — pick the operating point that matches the use case. The Streamlit sliders let you play with exactly this trade-off.
+
+---
+
+## 6. Comparative study 📊
+
+**Held-out test set, best reported variant per method:**
+
+| Method | mAP50 | mAP | Precision | Recall | F1 | FP/img | Weights |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Single model (mean of 5, std mAP50 0.065) | 0.530 | 0.250 | 0.661 | 0.579 | 0.617 | 11.0 / 5.6 / 8.0 | 0.311 |
-| 5-fold ensemble + 4-way TTA | 0.599 | 0.295 | 0.733 | 0.579 | 0.647 | 11.0 / 4.0 / 8.0 | 0.222 |
+| Baseline CNN v1 | 0.174 | 0.073 | 0.242 | 0.200 | 0.200 | — | 4.99 MB |
+| Baseline CNN v2 | 0.357 | 0.178 | 0.330 | 0.484 | 0.386 | — | 4.99 MB |
+| App 1 FRCNN ensemble | 0.679 | 0.322 | **0.875** | 0.368 | 0.519 | — | 867 MB |
+| App 1 FRCNN single (mean) | 0.577 | 0.269 | 0.682 | 0.558 | 0.610 | — | 867 MB |
+| App 2 RF-DETR + TTA | 0.719 | **0.382** | 0.765 | 0.684 | 0.722 | 0.222 | 669 MB |
+| App 2 consensus + TTA (0.15) | **0.726** | 0.366 | 0.750 | **0.789** | **0.769** | 0.278 | 1.54 GB |
+| App 2 consensus + TTA (0.25) | **0.726** | 0.366 | **0.812** | 0.684 | 0.743 | **0.167** | 1.54 GB |
 
-### 3. Baseline CNN v1 — plain convolutional detector from scratch
+**Why mAP50 matters here:** it does not move when you slide the threshold, so it is the fair way to compare *detector quality*. F1 and recall describe a *chosen operating point*. Reporting both tells the whole story instead of half of it.
 
-**Where:** [`Baseline/baseline_cnn_models 01/`](Baseline/baseline_cnn_models%2001/).
+- **Recall & F1:** CNNs find 20–48% of nodules; App 1's ensemble is precise but misses many (0.368 recall); RF-DETR lifts recall to 0.684; the consensus reaches 0.789 / 0.769.
+- **Precision:** App 1's ensemble is the precision champion (0.875); the consensus has a dedicated low-FP mode (0.812 precision, 0.167 FP/img).
+- **Progression:** 0.174 → 0.726 mAP50 from first baseline to final ensemble (+0.552). Baseline v2 alone doubles v1.
+- **Cost:** the strong methods are heavy — 867 MB and 1.54 GB of weights versus ~5 MB per CNN.
 
-This baseline deliberately avoids pretrained weights and ready-made detectors. A 416×416 image passes through four convolution blocks (Conv → BatchNorm → ReLU → MaxPool), one extra convolution, and a 1×1 head producing a 26×26 grid (stride 16). Each cell predicts objectness plus box offsets: about 0.25 M parameters in total.
+Full tables, figures and discussion live in the [PDF report](Lung_Nodule_Detection_Mini_Project_Report.pdf).
 
-Loss = class-weighted BCE over all 676 grid cells (positive weight `20`) plus L1 box loss weighted by `5`. Augmentation is limited to flips and brightness changes. Training uses AdamW (lr `1e-3`, weight decay `1e-3`), 60 epochs, batch size 8, cosine decay, and NMS IoU `0.5`.
+---
 
-Results ([`baseline_cnn_results.csv`](Baseline/baseline_cnn_models%2001/models/baseline_cnn_results.csv)):
+## 7. Conclusion 🏁
 
-| Evaluation | mAP50 | mAP | Precision | Recall | F1 |
-|---|---:|---:|---:|---:|---:|
-| CV, pooled out-of-fold | 0.136 | 0.042 | 0.241 | 0.200 | 0.219 |
-| CV folds, mean ± std mAP50 | 0.174 ± 0.090 | 0.062 | 0.253 | 0.206 | 0.190 |
-| Test, mean over 5 fold models | 0.174 | 0.073 | 0.242 | 0.200 | 0.200 |
+Four detectors, one protocol, one clear message: simple CNNs give a reproducible lower bound, pretrained two-stage detectors bring precision, transformer detection brings recall, and cross-architecture fusion wins on balance. The threshold is part of the result — tune it on validation data, then report it next to every metric. The final app ships both an F1-optimal and a low-false-positive operating point for the same ten models.
 
-This establishes the lower bound: the simple grid detector finds some nodules but frequently produces weak or duplicated boxes.
+---
 
-### 4. Baseline CNN v2 — refined plain convolutional detector
-
-**Where:** [`Baseline/baseline_cnn_models 02/`](Baseline/baseline_cnn_models%2002/).
-
-The second CNN keeps the same architecture family but changes the training setup: 120 epochs, batch size 4, AdamW lr `5e-4` with weight decay `5e-3`, and cosine decay. The grid is denser — stride 8, giving 52×52 cells — with the final conv block left unpooled. Box scale is reduced to `0.10 × IMG`, the positive-objectness weight is raised to `150`, box-loss weight to `10`, and NMS IoU lowered to `0.3` to suppress duplicates.
-
-Results ([`baseline_cnn_results.csv`](Baseline/baseline_cnn_models%2002/models/baseline_cnn_results.csv)):
-
-| Evaluation | mAP50 | mAP | Precision | Recall | F1 |
-|---|---:|---:|---:|---:|---:|
-| CV, pooled out-of-fold (threshold 0.92) | **0.241** | **0.095** | 0.302 | 0.362 | 0.329 |
-| CV folds, mean ± std mAP50 | 0.279 ± 0.067 | 0.117 | 0.322 | 0.364 | 0.334 |
-| Test, mean over 5 fold models | **0.357** | **0.178** | 0.330 | 0.484 | 0.386 |
-
-Per-fold test mAP50 values are `0.369, 0.245, 0.448, 0.305, 0.421`. The refinements roughly double test mAP50 over v1, but the model still trails the two-stage and transformer detectors by a wide margin. Note that the exported `baseline_detector.py` decodes with the v1 26×26/stride-16 grid; the v2 notebook trains with a 52×52/stride-8 grid.
-
-### 5. YOLOv8 — one-stage baseline
-
-**Where:** `app/yolo_baseline/`, results in `app/results/`.
-
-Four configurations were compared by out-of-fold mAP50: `s640`, `s1024`, `m1024`, and `s1024_aug`. Training used 60 epochs with early stopping (patience 20), batch size 8, weight decay `1e-3`, and vertical flips. `s640` was selected (OOF mAP50 `0.490`; see [`yolo_sweep_cv.csv`](app/results/yolo_sweep_cv.csv)). On the held-out set, the 5-fold ensemble reaches mAP50 `0.588` / mAP `0.271` / F1 `0.581`.
-
-### 6. RF-DETR Medium and the final consensus ensemble
-
-**Where:** `app 2/deliver_reliable/models/rfdetr/`.
-
-RF-DETR Medium (DINOv2 ViT backbone, resolution 576) supplies the second architecture for the final deliverable. Predictions from 5 RF-DETR folds and 5 Faster R-CNN Tiny folds are fused using weighted WBF (RF-DETR weight `1.5`, Faster R-CNN weight `1.0`, IoU `0.45`) with four-way TTA.
-
-| Variant (OOF) | mAP50 | mAP | F1 (F1-opt threshold) |
-|---|---:|---:|---:|
-| RF-DETR Medium | 0.617 | 0.296 | 0.659 |
-| RF-DETR Medium + 4-way TTA | 0.630 | 0.285 | 0.684 |
-| Consensus ensemble + TTA | **0.690** | 0.292 | **0.731** |
-
-| Variant (held-out test) | mAP50 | mAP | P | R | F1 | FP/img |
-|---|---:|---:|---:|---:|---:|---:|
-| RF-DETR single (mean of 5, std 0.048) | 0.658 | 0.318 | 0.794 | 0.568 | 0.660 | 0.156 |
-| RF-DETR ensemble + 4-way TTA | 0.719 | 0.382 | 0.765 | 0.684 | 0.722 | 0.222 |
-| Consensus ×10 + TTA (F1-opt, thr 0.15) | **0.726** | 0.366 | 0.750 | 0.789 | **0.769** | 0.278 |
-| Consensus ×10 + TTA (low-FP, thr 0.25) | **0.726** | 0.366 | **0.812** | 0.684 | 0.743 | **0.167** |
-
-## Progression on the held-out test set
-
-| Model | Test mAP50 | Test F1 |
-|---|---:|---:|
-| Baseline CNN v1 (mean fold model) | 0.174 | 0.200 |
-| Baseline CNN v2 (mean fold model) | 0.357 | 0.386 |
-| YOLOv8 s640 (5-fold ensemble) | 0.588 | 0.581 |
-| Faster R-CNN v2 Tiny + TTA (5-fold ensemble) | 0.599 | 0.647 |
-| Faster R-CNN v2 original (5-fold ensemble) | 0.679 | 0.519 |
-| RF-DETR Medium + TTA (5-fold ensemble) | 0.719 | 0.722 |
-| Faster R-CNN + RF-DETR consensus + TTA | **0.726** | **0.769** |
-
-The two plain CNNs validate that the task is non-trivial; pretrained two-stage and transformer detectors improve localization substantially, and cross-architecture fusion gives the best recall and F1.
-
-## Repository layout
-
-```text
-Baseline/                            Two from-scratch CNN baselines (code, notebooks, weights, results)
-  baseline_cnn_models 01/            First CNN: 26x26 grid, 60 epochs
-  baseline_cnn_models 02/            Refined CNN: 52x52 grid, 120 epochs
-app/first/                           Original Faster R-CNN v2 app and fold weights
-app/results/                         Original study test metrics and YOLO sweep
-app/yolo_baseline/                   Selected YOLOv8 s640 fold weights
-app 2/deliver_reliable/              Final deliverable: Tiny-Nodule FRCNN + RF-DETR consensus app
-  models/frcnn/                      5 Faster R-CNN v2 Tiny-Nodule weights
-  models/rfdetr/                     5 RF-DETR Medium weights
-  models/results/                    OOF comparison, test metrics, operating points
-Full data/                           Source dataset archive
-preprocessing/                       Dataset exploration notebook and archive
-CT images/                           Sample CT slices for the demos
-lung-nodule-detection-in-ct-images.ipynb   Original FRCNN + YOLO study
-```
-
-All `.pt` and `.pth` weights are tracked with **Git LFS**; install Git LFS before cloning to retrieve them.
-
-## Running the demos
-
-Two Streamlit apps are provided:
+## 8. Running the demos 🚀
 
 ```powershell
 # Original Faster R-CNN v2 ensemble
@@ -169,18 +157,45 @@ cd "app/first"
 pip install -r requirements.txt
 streamlit run app.py
 
-# Final Tiny-Nodule FRCNN + RF-DETR consensus ensemble
+# Final Tiny-Nodule FRCNN + RF-DETR consensus
 cd "app 2/deliver_reliable"
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Both apps accept a CT slice upload and draw predicted boxes with confidence scores. An optional YOLO-format label file overlays ground truth in green. The final app offers three inference modes (full consensus, consensus without TTA, RF-DETR only) and two operating points (balanced F1 or low false positives).
+Upload a CT slice and watch the boxes appear. Optional YOLO-format label files overlay ground truth in green. The final app adds three inference modes and two operating points.
 
-## Scope and limitations
+> Heads up: `app 2/deliver_reliable/requirements.txt` pins `huggingface-hub<2.0` because `transformers`, `tokenizers` and `datasets` all require it. A hub 2.x upgrade breaks the import with a rather dramatic error.
 
-- Detection operates on 2D slices, not full CT volumes; no cross-slice consistency is applied.
-- The dataset is small (120 images total), so fold-to-fold variance is substantial.
-- All main experiments use one class; nodule subtypes are not distinguished.
-- The CNN baseline v2 notebook and its exported detector use different grid resolutions (see above).
-- These models are research artifacts for methodological comparison only.
+---
+
+## 9. Repository map 🗂️
+
+```text
+Baseline/                            Two from-scratch CNN baselines (code, notebooks, weights, results)
+  baseline_cnn_models 01/             First CNN: 26x26 grid, 60 epochs
+  baseline_cnn_models 02/             Refined CNN: 52x52 grid, 120 epochs
+app/first/                            Original Faster R-CNN v2 app and fold weights
+app/results/                          Original study test metrics
+app/yolo_baseline/                    Selected YOLOv8 s640 fold weights
+app 2/deliver_reliable/               Final deliverable: Tiny-Nodule FRCNN + RF-DETR consensus app
+  models/frcnn/                       5 Faster R-CNN v2 Tiny-Nodule weights
+  models/rfdetr/                      5 RF-DETR Medium weights
+  models/results/                     OOF comparison, test metrics, operating points
+Full data/                            Source dataset archive
+preprocessing/                        Dataset exploration notebook and archive
+CT images/                            Sample CT slices used in the demos
+lung-nodule-detection-in-ct-images.ipynb   Original FRCNN + YOLO study
+Lung_Nodule_Detection_Mini_Project_Report.pdf
+Lung_Nodule_Detection_Presentation_v2.pptx
+```
+
+All `.pt` / `.pth` weights are tracked with **Git LFS** — install Git LFS before cloning or the models will be tiny text pointers instead of actual brains.
+
+## Scope and limitations ⚠️
+
+- 2D slices only; no cross-slice consistency, no full-volume reasoning.
+- Small dataset (120 images) → noticeable fold-to-fold variance.
+- Single class; nodule subtypes are not distinguished.
+- Baseline v2's exported detector uses the v1 grid resolution (see §4.2).
+- Research prototype. Not a medical device. No clinical decisions, please. 🙂

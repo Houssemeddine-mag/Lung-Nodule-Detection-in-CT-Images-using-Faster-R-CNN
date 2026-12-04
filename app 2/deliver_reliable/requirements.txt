@@ -5,4 +5,8 @@ ensemble-boxes
 pillow
 numpy
 pandas
-rfdetr
+rfdetr==1.12.1
+# rfdetr/transformers/tokenizers/datasets all require huggingface-hub <2.0.
+# A hub 2.x upgrade breaks the `transformers` import at startup.
+transformers==5.12.1
+huggingface-hub==1.33.0
